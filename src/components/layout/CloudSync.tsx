@@ -114,6 +114,11 @@ export function CloudSync(){
     {open&&<fieldset disabled={busy} className="flex flex-wrap gap-3 items-center py-3">
       <p className="w-full">全週のタスク・繰り返し・目標・カテゴリが対象です。設定を閉じると変更を自動送信します。他の端末で編集したら、作業前に受信してください。</p>
       {token?<><button className={btn} onClick={()=>connect(token)}>最新版を受信</button>
+        <button className={btn} onClick={async()=>{
+          if(!confirm('接続コードを持つ人はタスクの閲覧と変更ができます。自分の端末にのみ貼り付け、使用後は別の文字をコピーしてください。'))return
+          try{await navigator.clipboard.writeText(token);show('接続コードをコピーしました')}catch{show('コピーできませんでした。ブラウザの権限を確認してください')}
+        }}>他の端末用にコードをコピー</button>
+        <a className="underline" href="?view=brief" target="_blank" rel="noreferrer">クラウドの一覧を確認</a>
         <button className="underline" onClick={()=>connect(token,true)}>この端末の内容で上書き</button>
         <button onClick={()=>{localStorage.removeItem(prefix+'key');setToken('');show('この端末のみ')}}>同期を解除</button></>:
         <form className="flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault();void connect(String(new FormData(e.currentTarget).get('code')).trim())}}>
@@ -124,4 +129,31 @@ export function CloudSync(){
       {read('backup')&&<button onClick={()=>{const old=read('backup');if(old&&confirm('同期を解除して直前の端末の控えを復元しますか？')){localStorage.removeItem(prefix+'key');replace(JSON.parse(old));location.reload()}}}>受信前の控えを復元</button>}
     </fieldset>}
   </section>
+}
+
+type BriefItem={title?:string,completed?:boolean,scheduledDate?:string,dueDate?:string,priority?:string,updatedAt?:string}
+export function CloudBrief(){
+  const [row,setRow]=useState<Remote>()
+  const [message,report]=useState('読み込み中…')
+  useEffect(()=>{
+    const token=read('key')
+    if(!token){report('このブラウザは未接続です');return}
+    rpc(token).then(r=>{
+      if(!r.data){report('保存データなし');return}
+      validate(r.data)
+      setRow(r)
+    }).catch(()=>report('取得できませんでした'))
+  },[])
+  return <main className="min-h-screen bg-white text-gray-900 p-5"><div className="max-w-3xl mx-auto">
+    <h1 className="font-bold text-xl">戦略TODO ｜ クラウド一覧</h1>
+    <p className="text-sm text-gray-600 my-3">閲覧専用　{row?'保存版 '+row.revision:message}</p>
+    {Object.entries(row?.data||{}).filter(([k])=>k.includes('tasks')).map(([k,v])=>{
+      const tasks=JSON.parse(v) as BriefItem[]
+      return <section key={k}><h2 className="bg-teal-50 p-3 font-bold">{k.endsWith('recurring-tasks')?'繰り返し':'第'+k.split('week')[1]+'週'} ｜ {tasks.length}件</h2>
+      {tasks.map((t,i)=><div key={i} className="border-b py-3">
+        <p>{t.completed?'完了':'未チェック'}　{String(t.title||'')}</p>
+        <p className="text-sm text-gray-600">{[t.priority,t.scheduledDate&&'予定 '+t.scheduledDate,t.dueDate&&'期限 '+t.dueDate,t.updatedAt&&'更新 '+t.updatedAt].filter(Boolean).join('　')}</p>
+      </div>)}</section>
+    })}
+  </div></main>
 }
