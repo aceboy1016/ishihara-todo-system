@@ -5,7 +5,7 @@ type Remote = {revision:number, data?:Snapshot}
 const prefix = 'ishihara.cloud.'
 const endpoint = (import.meta.env.VITE_TODO_URL || '') + '/rest/v1/rpc/todo_sync'
 const apiKey = import.meta.env.VITE_TODO_PUBLISHABLE_KEY as string
-const allowed = (k:string) => /^(strategic-todo-(tasks-week[0-9]+|recurring-tasks|goals)|ishihara-custom-categories)$/.test(k)
+const allowed = (k:string) => /^(strategic-todo-(tasks-week[0-9]+|recurring-tasks|goals)|ishihara-custom-categories|ishihara-worklog)$/.test(k)
 function snapshot():Snapshot {
   return Object.fromEntries(Object.keys(localStorage).filter(allowed).sort().map(k=>[k, localStorage.getItem(k)!]))
 }
@@ -57,7 +57,7 @@ export function CloudSync(){
       running=true
       try{
         const local=snapshot(), raw=JSON.stringify(local), rev=Number(read('revision'))
-        if(previous!==raw){ previous=raw; return }
+        if(previous!==raw){ previous=raw; if(raw!==read('base'))show('端末に保存・送信待ち'); return }
         if(raw!==read('base')){
           if(!rev){show('初回設定が必要です');return}
           show('保存中…')
@@ -128,6 +128,7 @@ export function CloudSync(){
       <p className="w-full text-xs">自分専用のブラウザでのみ接続してください。コードはこのブラウザに保存されます。解除しても端末内のタスクは残ります。</p>
       {read('backup')&&<button onClick={()=>{const old=read('backup');if(old&&confirm('同期を解除して直前の端末の控えを復元しますか？')){localStorage.removeItem(prefix+'key');replace(JSON.parse(old));location.reload()}}}>受信前の控えを復元</button>}
     </fieldset>}
+    {!open&&<WorkLog/>}
   </section>
 }
 
@@ -147,6 +148,7 @@ export function CloudBrief(){
   return <main className="min-h-screen bg-white text-gray-900 p-5"><div className="max-w-3xl mx-auto">
     <h1 className="font-bold text-xl">戦略TODO ｜ クラウド一覧</h1>
     <p className="text-sm text-gray-600 my-3">閲覧専用　{row?'保存版 '+row.revision:message}</p>
+    {row?.data&&<WorkLog cloud={row.data}/>}
     {Object.entries(row?.data||{}).filter(([k])=>k.includes('tasks')).map(([k,v])=>{
       const tasks=JSON.parse(v) as BriefItem[]
       return <section key={k}><h2 className="bg-teal-50 p-3 font-bold">{k.endsWith('recurring-tasks')?'繰り返し':'第'+k.split('week')[1]+'週'} ｜ {tasks.length}件</h2>
@@ -156,4 +158,90 @@ export function CloudBrief(){
       </div>)}</section>
     })}
   </div></main>
+}
+
+const logKey='ishihara-worklog'
+type Entry={id:string,title:string,created:string,due:string,note:string,minutes:number,started?:string,done?:string}
+const day=(t:Date)=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo'}).format(t)
+function logs(value:string|null|undefined):Entry[]{
+  const data=JSON.parse(value||'[]')
+  if(!Array.isArray(data)) throw Error('作業記録を読み込めません')
+  return data
+}
+function elapsed(e:Entry,now:number){
+  return e.minutes+(e.started?Math.max(0,now-Date.parse(e.started))/60000:0)
+}
+function WorkLog({cloud}:{cloud?:Snapshot}){
+  const [list,setList]=useState(()=>logs(cloud?cloud[logKey]:localStorage.getItem(logKey)))
+  const [title,name]=useState(''),[due,date]=useState(''),[note,memo]=useState('')
+  const [error,warn]=useState(''),[now,tick]=useState(Date.now)
+  const active=list.find(e=>e.started)
+  useEffect(()=>{
+    if(cloud)return
+    const update=(e:StorageEvent)=>{if(e.key===logKey)setList(logs(e.newValue))}
+    window.addEventListener('storage',update)
+    const timer=setInterval(()=>tick(Date.now()),15000)
+    return ()=>{window.removeEventListener('storage',update);clearInterval(timer)}
+  },[cloud])
+  function save(next:Entry[]){
+    if(cloud)return
+    try{
+      const current=logs(localStorage.getItem(logKey))
+      if(JSON.stringify(list)!==JSON.stringify(current)){setList(current);warn('他のタブで変更されました。内容を確認してください');return}
+      localStorage.setItem(logKey,JSON.stringify(next))
+      setList(next);tick(Date.now());warn('');name('');date('');memo('')
+    }catch{warn('端末に保存できませんでした')}
+  }
+  function add(start:boolean){
+    const label=title.trim()
+    if(!label||active&&start)return
+    if(list.some(e=>!e.done&&e.title===label)){warn('同じ名前の作業があります。一覧から開始できます');return}
+    const at=new Date().toISOString()
+    save([{id:crypto.randomUUID(),title:label,created:at,due,note:'',minutes:0,started:start?at:undefined},...list])
+  }
+  function change(e:Entry,action:'start'|'stop'|'finish'|'reopen'){
+    if(action==='start'&&active)return
+    const at=new Date()
+    const changed={...e,minutes:elapsed(e,+at),started:action==='start'?at.toISOString():undefined,
+      done:action==='finish'?at.toISOString():undefined,note:e.started&&note.trim()?note.trim():e.note}
+    save([changed,...list.filter(x=>x.id!==e.id)])
+  }
+  const today=day(new Date(now)),week=new Date(now)
+  week.setUTCDate(week.getUTCDate()+7)
+  const open=list.filter(e=>!e.done)
+  const button='px-3 py-2 rounded-lg font-semibold disabled:opacity-40'
+  function item(e:Entry){
+    const label=e.done?'完了':e.started?'作業中':e.due&&e.due<today?'期限超過':e.due===today?'今日':e.minutes?'中断中':'未着手'
+    return <article key={e.id} className="border-t py-3">
+      <div className="flex items-center flex-wrap gap-2">
+        <span className="rounded-md px-2 py-1 text-xs font-bold" style={{background:e.done?'#dcfce7':e.started?'#ccfbf1':e.due&&e.due<=today?'#ffe4e6':'#e0e7ff'}}>{label}</span>
+        <strong className="break-all">{e.title}</strong>
+        <span className="text-xs text-gray-600">{e.due&&'期限 '+e.due+' ・ '}累計 {Math.floor(elapsed(e,now))}分</span>
+      </div>
+      {e.note&&<p className="my-2 break-words">次の一歩　{e.note}</p>}
+      {cloud&&<p>登録 {e.created} {e.started&&'開始 '+e.started} {e.done&&'完了 '+e.done}</p>}
+      {!cloud&&<div className="mt-2 flex flex-wrap gap-2">
+        {e.started&&<input className="border rounded-lg p-2 text-base flex-1 min-w-0" aria-label="再開メモ" placeholder="次はどこから？" value={note} maxLength={500} onChange={ev=>memo(ev.target.value)}/>}
+        {e.done?<button className={button} onClick={()=>change(e,'reopen')}>未完了に戻す</button>:<>
+          {e.started?<button className={button+' bg-amber-100'} onClick={()=>change(e,'stop')}>中断</button>:<button className={button+' bg-indigo-100'} disabled={!!active} onClick={()=>change(e,'start')}>{e.minutes?'再開':'開始'}</button>}
+          <button className={button+' bg-teal-100'} disabled={!!active&&!e.started} onClick={()=>change(e,'finish')}>完了</button>
+        </>}
+      </div>}
+    </article>
+  }
+  return <div className="my-3 p-4 rounded-xl border" style={{background:'#f8fafc',color:'#172554'}}>
+    <div className="flex justify-between items-center flex-wrap mb-3 gap-2"><h2 className="font-bold text-base">今日の作業ログ</h2>
+    <span className="text-sm">進行中 {active?1:0}　7日以内 {open.filter(e=>e.due>=today&&e.due<=day(week)).length}　今月完了 {list.filter(e=>e.done&&day(new Date(e.done)).slice(0,7)===today.slice(0,7)).length}</span></div>
+    {!cloud&&!active&&<div className="flex flex-wrap gap-2 mb-3">
+      <input value={title} onChange={e=>name(e.target.value)} className="border rounded-lg px-3 py-2 text-base min-w-0 flex-1" style={{flexBasis:210}} placeholder="取り組むことを入力" aria-label="作業名" maxLength={140}/>
+      <label className="flex gap-1 items-center">期限<input type="date" className="border p-2 rounded-lg bg-white" value={due} onChange={e=>date(e.target.value)}/></label>
+      <button disabled={!title.trim()} className={button+' bg-indigo-100'} onClick={()=>add(false)}>あとでやる</button>
+      <button disabled={!title.trim()} className={button+' text-white'} style={{background:'#0f766e'}} onClick={()=>add(true)}>今から開始</button>
+    </div>}
+    {error&&<p role="alert">{error}</p>}
+    {active&&item(active)}
+    {open.filter(e=>!e.started).sort((a,b)=>(a.due||'z').localeCompare(b.due||'z')).map(item)}
+    {list.some(e=>e.done)&&(cloud?list.filter(e=>e.done).map(item):<details><summary>完了した作業</summary>{list.filter(e=>e.done).map(item)}</details>)}
+    {!cloud&&<p className="text-xs text-gray-600">週別タスクとは別の記録です。端末を切り替える前にクラウドの保存を確認してください。</p>}
+  </div>
 }
