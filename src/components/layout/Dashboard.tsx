@@ -1,3 +1,4 @@
+import { CloudSync } from './CloudSync';
 import React, { useMemo, useState, useEffect } from 'react';
 import { Settings2 } from 'lucide-react';
 import { Header } from './Header';
@@ -230,7 +231,7 @@ export const Dashboard: React.FC<DashboardProps> = () => {
 
   const handleAddTask = (taskData: TaskFormData) => {
     const newTask: Task = {
-      id: Math.max(...tasks.map(t => t.id)) + 1,
+      id: Math.max(0, ...tasks.map(t => t.id)) + 1,
       ...taskData,
       completed: false,
       completedDate: null,
@@ -297,6 +298,7 @@ export const Dashboard: React.FC<DashboardProps> = () => {
     );
   };
 
+  const [loadedWeek, setLoadedWeek] = useState<number | null>(null);
   // Load tasks for current week on mount and week change
   React.useEffect(() => {
     const weekKey = `strategic-todo-tasks-week${currentWeek}`;
@@ -370,10 +372,12 @@ export const Dashboard: React.FC<DashboardProps> = () => {
     // 最終的なタスクリストを作成（週固有 + グローバル繰り返し）
     const finalTasks = [...nonRecurringTasks, ...mergedRecurringTasks];
     setTasks(finalTasks);
+    setLoadedWeek(currentWeek);
   }, [currentWeek]);
 
   // Save tasks to localStorage whenever tasks change
   React.useEffect(() => {
+    if (loadedWeek !== currentWeek) return;
     const weekKey = `strategic-todo-tasks-week${currentWeek}`;
     const recurringTasksKey = 'strategic-todo-recurring-tasks';
 
@@ -385,10 +389,8 @@ export const Dashboard: React.FC<DashboardProps> = () => {
     localStorage.setItem(weekKey, JSON.stringify(nonRecurringTasks));
 
     // グローバル繰り返しタスクを保存
-    if (recurringTasks.length > 0) {
-      localStorage.setItem(recurringTasksKey, JSON.stringify(recurringTasks));
-    }
-  }, [tasks, currentWeek]);
+    localStorage.setItem(recurringTasksKey, JSON.stringify(recurringTasks));
+  }, [tasks, currentWeek, loadedWeek]);
 
   // 繰り越しチェック用のuseEffect
   useEffect(() => {
@@ -608,6 +610,7 @@ export const Dashboard: React.FC<DashboardProps> = () => {
         onWeekChange={handleWeekChange}
       />
 
+      <CloudSync />
       {/* Sticky filter bar — visible at all times in dashboard view */}
       {currentView === 'dashboard' && (
         <div className="sticky top-16 z-40 bg-white border-b border-[#e5e7eb]">
